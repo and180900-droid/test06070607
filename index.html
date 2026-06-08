@@ -1,5 +1,4 @@
 
-
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -7,6 +6,87 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>VINOIR — 와인 파티 소개팅</title>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300;1,400&family=Montserrat:wght@200;300;400&display=swap" rel="stylesheet">
+
+<!-- ✅ Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyB423XCm7l9ZvXXOj6-dB-Xivs073Hpeg0",
+    authDomain: "homepage-cecb2.firebaseapp.com",
+    projectId: "homepage-cecb2",
+    storageBucket: "homepage-cecb2.firebasestorage.app",
+    messagingSenderId: "558598672143",
+    appId: "1:558598672143:web:9251bf80bb4f56dfa3787a",
+    measurementId: "G-DBFTJEX4XP"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+
+  const DOC_REF = doc(db, 'vinoir', 'siteData');
+
+  /* ── Imgur 무료 업로드 (base64 -> 공개 URL 변환) ── */
+  async function uploadToImgur(base64) {
+    const pureBase64 = base64.replace(/^data:image\/\w+;base64,/, '');
+    const res = await fetch('https://api.imgur.com/3/image', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Client-ID 546c25a59c58ad7',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ image: pureBase64, type: 'base64' })
+    });
+    const json = await res.json();
+    if(json.success) return json.data.link;
+    throw new Error('Imgur 업로드 실패');
+  }
+
+  /* ── 저장 (base64 -> Imgur URL 변환 후 Firestore 저장) ── */
+  window.saveDataFirebase = async function(d) {
+    try {
+      const IMG_KEYS = ['heroImg','conceptImg','ev0img','ev1img','ev2img','g1','g2','g3','g4','g5','ctaImg'];
+      const saveObj = Object.assign({}, d);
+      const uploads = IMG_KEYS.map(async k => {
+        if(saveObj[k] && saveObj[k].startsWith('data:')) {
+          try {
+            saveObj[k] = await uploadToImgur(saveObj[k]);
+          } catch(e) {
+            console.warn(k, '이미지 업로드 실패, 제외:', e);
+            delete saveObj[k];
+          }
+        }
+      });
+      await Promise.all(uploads);
+      await setDoc(DOC_REF, saveObj);
+      return true;
+    } catch(e) {
+      console.error('Firebase 저장 실패:', e);
+      return false;
+    }
+  };
+
+  /* ── 불러오기 (Firestore) ── */
+  window.getDataFirebase = async function() {
+    try {
+      const snap = await getDoc(DOC_REF);
+      return snap.exists() ? snap.data() : null;
+    } catch(e) {
+      console.error('Firebase 로드 실패:', e);
+      return null;
+    }
+  };
+
+  /* ── 페이지 로드 시 Firebase에서 데이터 불러와 적용 ── */
+  window.addEventListener('DOMContentLoaded', async () => {
+    const fbData = await window.getDataFirebase();
+    if (fbData) {
+      window._loadedData = Object.assign({}, window.DEFAULTS_REF || {}, fbData);
+      if (typeof applyToPage === 'function') applyToPage(window._loadedData);
+    }
+  });
+</script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
 :root{
@@ -807,8 +887,11 @@ const DEFAULTS = {
 ════════════════════════════════════════ */
 const IMG_KEYS = ['heroImg','conceptImg','ev0img','ev1img','ev2img','g1','g2','g3','g4','g5','ctaImg'];
 
+/* ── DEFAULTS 참조 노출 (Firebase 모듈에서 사용) ── */
+window.DEFAULTS_REF = DEFAULTS;
+
 function saveData(d){
-  /* 텍스트 데이터와 이미지 데이터를 분리 저장 */
+  /* localStorage 폴백 (오프라인/Firebase 미설정 시) */
   const text = {}, imgs = {};
   Object.entries(d).forEach(([k,v])=>{
     if(IMG_KEYS.includes(k)) imgs[k]=v; else text[k]=v;
@@ -816,7 +899,6 @@ function saveData(d){
   let ok = true;
   try{ localStorage.setItem('vinoir_text', JSON.stringify(text)); }
   catch(e){ ok=false; console.warn('text save failed',e); }
-  /* 이미지는 키별로 개별 저장 — 하나가 너무 크면 건너뜀 */
   IMG_KEYS.forEach(k=>{
     if(imgs[k]==null) return;
     try{ localStorage.setItem('vinoir_img_'+k, imgs[k]); }
@@ -826,6 +908,8 @@ function saveData(d){
 }
 
 function getData(){
+  /* Firebase에서 이미 불러온 데이터가 있으면 그걸 사용 */
+  if(window._loadedData) return window._loadedData;
   try{
     const text = JSON.parse(localStorage.getItem('vinoir_text')||'{}');
     const imgs = {};
@@ -1018,19 +1102,37 @@ document.getElementById('adminCloseBtn').addEventListener('click',()=>{
 /* ════════════════════════════════════════
    SAVE & APPLY
 ════════════════════════════════════════ */
-document.getElementById('adminSaveBtn').addEventListener('click',()=>{
+document.getElementById('adminSaveBtn').addEventListener('click', async ()=>{
   const newData = collectFields();
-  const ok = saveData(newData);
-  applyToPage(newData);
   const badge = document.getElementById('savedBadge');
-  if(ok){
-    badge.textContent='✓ 저장됨';
-    badge.style.color='#6ee87a';
-  } else {
-    badge.textContent='⚠ 일부 저장 실패 (이미지 용량 초과)';
-    badge.style.color='#e8a06e';
+
+  // 이미지 포함 여부 확인
+  const IMG_KEYS = ['heroImg','conceptImg','ev0img','ev1img','ev2img','g1','g2','g3','g4','g5','ctaImg'];
+  const hasBase64 = IMG_KEYS.some(k => newData[k] && newData[k].startsWith('data:'));
+
+  badge.textContent = hasBase64 ? '이미지 업로드 중… (잠시 대기)' : '저장 중…';
+  badge.style.color = '#a8e0ff';
+  badge.style.opacity = '1';
+
+  /* Firebase 우선 저장 */
+  let ok = false;
+  if(typeof window.saveDataFirebase === 'function'){
+    ok = await window.saveDataFirebase(newData);
+    window._loadedData = newData; // 메모리 캐시 갱신
   }
-  badge.style.opacity='1';
+  /* Firebase 실패 시 localStorage 폴백 */
+  if(!ok){
+    ok = saveData(newData);
+  }
+
+  applyToPage(newData);
+  if(ok){
+    badge.textContent = '✓ 저장됨';
+    badge.style.color = '#6ee87a';
+  } else {
+    badge.textContent = '⚠ 저장 실패';
+    badge.style.color = '#e8a06e';
+  }
   setTimeout(()=>{ badge.style.opacity='0'; badge.textContent='✓ 저장됨'; badge.style.color='#6ee87a'; }, 3000);
 });
 
